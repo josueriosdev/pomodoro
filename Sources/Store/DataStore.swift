@@ -2,6 +2,8 @@ import Foundation
 
 final class DataStore {
     let directory: URL
+    var onError: ((String) -> Void)?
+    private var protectedFiles = Set<URL>()
     private(set) var warnings: [String] = []
 
     static var defaultDirectory: URL {
@@ -10,21 +12,22 @@ final class DataStore {
 
     init(directory: URL = DataStore.defaultDirectory) {
         self.directory = directory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        catch { warnings.append(error.localizedDescription) }
     }
 
     var templatesURL: URL { directory.appendingPathComponent("templates.json") }
     var settingsURL: URL { directory.appendingPathComponent("settings.json") }
     var historyURL: URL { directory.appendingPathComponent("history.json") }
 
-    static func encoder() -> JSONEncoder {
+    private static func encoder() -> JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }
 
-    static func decoder() -> JSONDecoder {
+    private static func decoder() -> JSONDecoder {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
@@ -38,48 +41,51 @@ final class DataStore {
     func save(_ value: Settings) { write(value, to: settingsURL) }
     func save(_ value: History) { write(value, to: historyURL) }
 
-    private func load<T: Codable>(_ url: URL, fallback: T) -> T {
+    private func load<T: Decodable>(_ url: URL, fallback: T) -> T {
         guard FileManager.default.fileExists(atPath: url.path) else { return fallback }
         do {
             let data = try Data(contentsOf: url)
             return try DataStore.decoder().decode(T.self, from: data)
         } catch {
-            let backup = quarantine(url)
-            warnings.append("\(url.lastPathComponent) could not be read and was moved to \(backup?.lastPathComponent ?? "a backup"). Defaults were loaded.")
+            let backup = archiveURL(url, kind: "corrupt")
+            do {
+                try FileManager.default.moveItem(at: url, to: backup)
+                warnings.append("Moved unreadable data to \(backup.lastPathComponent). Defaults loaded.")
+            } catch {
+                protectedFiles.insert(url)
+                warnings.append("Cannot move \(url.lastPathComponent). Saving this file is disabled until restart.")
+            }
             return fallback
         }
     }
 
-    @discardableResult
-    private func quarantine(_ url: URL) -> URL? {
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let backup = url.deletingPathExtension().appendingPathExtension("corrupt-\(stamp).json")
-        do {
-            try FileManager.default.moveItem(at: url, to: backup)
-            return backup
-        } catch {
-            return nil
-        }
+    private func archiveURL(_ url: URL, kind: String) -> URL {
+        let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "-")
+        return url.deletingPathExtension().appendingPathExtension("\(kind)-\(stamp)-\(UUID().uuidString.prefix(8)).json")
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) {
-        guard let data = try? DataStore.encoder().encode(value) else { return }
-        try? data.write(to: url, options: .atomic)
+        do {
+            guard !protectedFiles.contains(url) else { throw CocoaError(.fileWriteNoPermission) }
+            try Self.encoder().encode(value).write(to: url, options: .atomic)
+        } catch {
+            onError?("Cannot save \(url.lastPathComponent). \(error.localizedDescription)")
+        }
     }
 
-    func exportAll(templates: TemplateLibrary, settings: Settings, history: History) -> Data? {
-        try? DataStore.encoder().encode(ExportBundle(templates: templates, settings: settings, history: history))
+    func exportAll(templates: TemplateLibrary, settings: Settings, history: History) throws -> Data {
+        try Self.encoder().encode(ExportBundle(templates: templates, settings: settings, history: history))
     }
 
     func decodeBundle(_ data: Data) -> ExportBundle? {
-        try? DataStore.decoder().decode(ExportBundle.self, from: data)
+        guard let bundle = try? Self.decoder().decode(ExportBundle.self, from: data), bundle.version == 1 else { return nil }
+        return bundle
     }
 
-    func backupAll() {
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+    func backupAll() throws {
+        guard protectedFiles.isEmpty else { throw CocoaError(.fileWriteNoPermission) }
         for url in [templatesURL, settingsURL, historyURL] where FileManager.default.fileExists(atPath: url.path) {
-            let copy = url.deletingPathExtension().appendingPathExtension("backup-\(stamp).json")
-            try? FileManager.default.copyItem(at: url, to: copy)
+            try FileManager.default.copyItem(at: url, to: archiveURL(url, kind: "backup"))
         }
     }
 }

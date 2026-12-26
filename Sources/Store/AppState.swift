@@ -1,17 +1,18 @@
 import AppKit
 import Combine
-import SwiftUI
 
 enum Tab: String, CaseIterable, Identifiable {
     case timer = "Timer", history = "History", settings = "Settings"
     var id: String { rawValue }
 }
 
+@MainActor
 final class AppState: ObservableObject {
     let store: DataStore
     private let hotKey = HotKey()
     private var ticker: AnyCancellable?
-    private var wakeObserver: NSObjectProtocol?
+    private var wakeObserver: AnyCancellable?
+    private var rightClickMonitor: Any?
 
     @Published var tab: Tab = .timer
     @Published var now = Date()
@@ -28,9 +29,12 @@ final class AppState: ObservableObject {
         self.store = store
         let library = store.loadTemplates()
         self.library = library
-        self.settings = store.loadSettings()
+        var settings = store.loadSettings()
+        settings.launchAtLogin = LoginItem.isEnabled
+        self.settings = settings
         self.history = store.loadHistory()
         self.engine = TimerEngine(template: library.defaultTemplate)
+        store.onError = { [weak self] in self?.message = $0 }
         if !store.warnings.isEmpty { message = store.warnings.joined(separator: "\n") }
         if !FileManager.default.fileExists(atPath: store.templatesURL.path) { store.save(library) }
         if !FileManager.default.fileExists(atPath: store.settingsURL.path) { store.save(settings) }
@@ -38,18 +42,25 @@ final class AppState: ObservableObject {
         applyShortcut()
         Notifier.shared.setUp()
         if settings.notifications { Notifier.shared.requestPermission() }
-        ticker = Timer.publish(every: 0.5, tolerance: 0.1, on: .main, in: .common).autoconnect().sink { [weak self] date in self?.tick(date) }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.tick(Date()) }
+        ticker = Timer.publish(every: 0.5, tolerance: 0.1, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] date in
+                guard let self, engine.isRunning || !Calendar.current.isDate(date, inSameDayAs: now) else { return }
+                tick(date)
+            }
+        rightClickMonitor = StatusItemMenu.install()
+        wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.tick(Date()) }
     }
 
-    var auto: AutoStart { AutoStart(breaks: settings.autoStartBreaks, focus: settings.autoStartFocus) }
+    private var auto: AutoStart { AutoStart(breaks: settings.autoStartBreaks, focus: settings.autoStartFocus) }
     var stats: Stats { Stats(sessions: history.sessions) }
     var currentTemplate: Template { engine.template }
-    var remaining: TimeInterval { engine.remaining(at: now) }
 
-    var timeText: String { AppState.format(remaining) }
+    var timeText: String { Self.format(engine.remaining(at: now)) }
 
-    static func format(_ seconds: TimeInterval) -> String {
+    private static func format(_ seconds: TimeInterval) -> String {
         let total = Int(seconds.rounded(.up))
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
@@ -64,39 +75,45 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func tick(_ date: Date) {
+    // Ignore a click aimed at a phase that expired since the last screen update.
+    @discardableResult
+    private func tick(_ date: Date) -> Bool {
         now = date
-        guard engine.isRunning else { return }
+        guard engine.isRunning else { return false }
         let events = engine.tick(at: date, auto: auto)
-        if !events.isEmpty { handle(events) }
+        guard !events.isEmpty else { return false }
+        handle(events)
+        return true
     }
 
     func toggle() {
-        now = Date()
+        guard !tick(Date()) else { return }
         engine.toggle(at: now)
     }
 
     func skip() {
-        now = Date()
+        guard !tick(Date()) else { return }
         handle(engine.skip(at: now, auto: auto))
     }
 
     func reset() {
-        now = Date()
+        tick(Date())
         handle(engine.reset(at: now))
     }
 
     private func handle(_ events: [TimerEvent]) {
+        var sessions: [Session] = []
         var lastNatural: (Phase, Phase)?
         for event in events {
             switch event {
             case let .focusEnded(start, end, seconds, completed):
                 let session = Session(start: start, end: end, minutes: (seconds / 6).rounded() / 10, template: engine.template.name, label: settings.currentLabel.trimmingCharacters(in: .whitespaces), completed: completed)
-                history.sessions.append(session)
+                sessions.append(session)
             case let .phaseEnded(phase, next, natural):
                 if natural { lastNatural = (phase, next) }
             }
         }
+        if !sessions.isEmpty { history.sessions.append(contentsOf: sessions) }
         if let (phase, next) = lastNatural { announce(finished: phase, next: next) }
     }
 
@@ -105,7 +122,7 @@ final class AppState: ObservableObject {
         guard settings.notifications else { return }
         let title = finished == .focus ? "Focus done" : "\(finished.title) over"
         let action = auto.applies(to: next) ? "started" : "ready"
-        Notifier.shared.post(title: title, body: "\(next.title) \(action) · \(AppState.format(engine.duration(of: next)))")
+        Notifier.shared.post(title: title, body: "\(next.title) \(action) · \(AppState.format(engine.currentDuration))")
     }
 
     func requestTemplate(_ template: Template) {
@@ -119,14 +136,14 @@ final class AppState: ObservableObject {
     }
 
     private func switchTemplate(_ template: Template) {
-        now = Date()
-        handle(engine.reset(at: now))
+        reset()
         engine.setTemplate(template)
         pendingTemplate = nil
     }
 
     func updateTemplate(_ template: Template) {
         guard let i = library.templates.firstIndex(where: { $0.id == template.id }) else { return }
+        if pendingTemplate?.id == template.id { pendingTemplate = template }
         library.templates[i] = template.sanitized
         if template.id == engine.template.id { engine.setTemplate(template) }
     }
@@ -147,6 +164,7 @@ final class AppState: ObservableObject {
 
     func delete(_ template: Template) {
         guard library.templates.count > 1 else { return }
+        if pendingTemplate?.id == template.id { pendingTemplate = nil }
         library.templates.removeAll { $0.id == template.id }
         if library.defaultID == template.id { library.defaultID = library.templates.first?.id }
         if engine.template.id == template.id { switchTemplate(library.defaultTemplate) }
@@ -171,10 +189,14 @@ final class AppState: ObservableObject {
         store.save(settings)
         if settings.shortcut != old.shortcut || settings.shortcutEnabled != old.shortcutEnabled { applyShortcut() }
         if settings.launchAtLogin != old.launchAtLogin, settings.launchAtLogin != LoginItem.isEnabled {
-            if let error = LoginItem.set(settings.launchAtLogin) { message = "Launch at login: \(error)" }
+            if let error = LoginItem.set(settings.launchAtLogin) {
+                settings.launchAtLogin = LoginItem.isEnabled
+                store.save(settings)
+                message = "Launch at login: \(error)"
+            }
         }
         if settings.notifications && !old.notifications { Notifier.shared.requestPermission() }
-        if settings.sound != old.sound || settings.volume != old.volume { Sounds.play(settings.sound, volume: settings.volume) }
+        if settings.sound != old.sound { Sounds.play(settings.sound, volume: settings.volume) }
     }
 
     private func applyShortcut() {
@@ -187,40 +209,49 @@ final class AppState: ObservableObject {
     }
 
     func resetSettings() {
-        store.backupAll()
-        settings = Settings()
-        message = "Settings reset. A backup was saved next to your data."
+        do {
+            try store.backupAll()
+            message = "Settings reset. A backup was saved next to your data."
+            settings = Settings()
+        } catch { message = "Backup failed. \(error.localizedDescription)" }
     }
 
     func exportCSV(_ sessions: [Session]) {
-        let name = "pomodoro-history-\(Self.dayStamp()).csv"
-        if let url = Files.export(data: Data(CSV.export(sessions).utf8), name: name) { message = "Exported \(sessions.count) sessions to Downloads/\(url.lastPathComponent)." }
+        do {
+            let url = try Files.export(data: Data(CSV.export(sessions).utf8), name: "pomodoro-history-\(Self.dayStamp()).csv")
+            message = "Exported \(sessions.count) sessions to Downloads/\(url.lastPathComponent)."
+        } catch { message = error.localizedDescription }
     }
 
     func exportAll() {
-        guard let data = store.exportAll(templates: library, settings: settings, history: history) else { return }
-        if let url = Files.export(data: data, name: "pomodoro-data-\(Self.dayStamp()).json") { message = "All data exported to Downloads/\(url.lastPathComponent)." }
+        do {
+            let data = try store.exportAll(templates: library, settings: settings, history: history)
+            let url = try Files.export(data: data, name: "pomodoro-data-\(Self.dayStamp()).json")
+            message = "All data exported to Downloads/\(url.lastPathComponent)."
+        } catch { message = error.localizedDescription }
     }
 
     func importAll() {
-        Files.open(type: "json") { [weak self] data in
-            if let data { self?.importData(data) }
+        Files.openJSON { [weak self] url in
+            guard let self else { return }
+            do {
+                let data = try Data(contentsOf: url)
+                guard let bundle = store.decodeBundle(data) else {
+                    message = "That file isn't a supported Pomodoro export."
+                    return
+                }
+                try store.backupAll()
+                message = "Imported \(bundle.history.sessions.count) sessions and \(bundle.templates.templates.count) templates."
+                pendingTemplate = nil
+                engine = TimerEngine(template: bundle.templates.defaultTemplate)
+                library = bundle.templates
+                settings = bundle.settings
+                history = bundle.history
+            } catch { message = "Import failed. \(error.localizedDescription)" }
         }
     }
 
-    private func importData(_ data: Data) {
-        guard let bundle = store.decodeBundle(data) else { message = "That file isn't a Pomodoro export."; return }
-        store.backupAll()
-        library = bundle.templates
-        settings = bundle.settings
-        history = bundle.history
-        switchTemplate(library.defaultTemplate)
-        message = "Imported \(bundle.history.sessions.count) sessions and \(bundle.templates.templates.count) templates."
-    }
-
-    static func dayStamp() -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: Date())
+    private static func dayStamp() -> String {
+        Date().ISO8601Format(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
     }
 }

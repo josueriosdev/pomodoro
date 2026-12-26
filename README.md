@@ -1,43 +1,32 @@
 # Pomodoro
 
-A small study timer that lives in the Mac menu bar. It shows `🍅 49:59` while you focus and `☕️` on breaks. Click it for three tabs: Timer, History, Settings.
+Pomodoro is a focus and break timer for the Mac menu bar.
 
-Everything is editable in the app: templates, sounds, goal, shortcut, menu bar style, icons.
+- Edit timer templates, choose which phases start automatically, and pick a countdown style and icons.
+- Start or pause with a global shortcut (⌃⌥P by default). Choose a sound and enable notifications.
+- Label sessions and track a daily goal, a seven-day chart, and a streak.
+- Filter history by label, export CSV, or export and import all data as JSON.
 
-## Build and install
+## Install
 
-Needs macOS 14+ and the Xcode command line tools (no Xcode project).
+Requires macOS 14 or later and the Xcode Command Line Tools. Install the tools with `xcode-select --install`.
 
 ```sh
-./build.sh        # compile, bundle, sign ad-hoc, install to ~/Applications, relaunch
-./build.sh test   # run the unit tests
+git clone https://github.com/josueriosdev/pomodoro.git
+cd pomodoro
+./build.sh
 ```
 
-## Layout
+The script builds for your Mac, signs the app locally, and launches it from `~/Applications/Pomodoro.app`. Look in the menu bar. Launch at login is off by default.
 
-```
-Sources/
-  PomodoroApp.swift     menu bar entry point
-  Model/                templates, settings, sessions, timer engine, stats, CSV
-  Store/                JSON storage, app state, sound/notifications/hotkey/login item
-  Views/                panel, timer, history, settings
-Tests/main.swift        timer, stats and storage tests
-Resources/Info.plist    LSUIElement app, no Dock icon
-```
+Run the tests with `./build.sh test`.
 
 ## Data
 
-Stored as readable JSON in `~/Library/Application Support/Pomodoro/`:
+Settings, templates, and history live in `~/Library/Application Support/Pomodoro/` as JSON. Pomodoro moves corrupt files aside and loads defaults. It backs up your files before importing data or resetting settings. Exports go to `~/Downloads`.
 
-- `templates.json`, `settings.json`, `history.json`
+The timer catches up after sleep. Focus sessions under a minute are omitted from history.
 
-If a file can't be read, it is renamed to `*.corrupt-<date>.json` and the app starts with defaults, so nothing is lost. Imports and settings resets save a `*.backup-<date>.json` copy first. CSV and full-data exports go to `~/Downloads`.
+## Uninstall
 
-The timer runs from an end time, so it stays right through sleep. When you wake the Mac it catches up on any phases that ended while it slept.
-
-## Remove
-
-```sh
-pkill -x Pomodoro; rm -rf ~/Applications/Pomodoro.app          # the app
-rm -rf ~/Library/Application\ Support/Pomodoro                 # its data
-```
+Turn off launch at login in Settings, click Quit (or press ⌘Q) in the panel, and move `~/Applications/Pomodoro.app` to the Trash. To delete your data too, remove `~/Library/Application Support/Pomodoro/`.

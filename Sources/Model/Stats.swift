@@ -1,17 +1,26 @@
 import Foundation
 
-struct DayTotal: Identifiable, Equatable {
+struct DayTotal: Identifiable {
     var day: Date
     var minutes: Double
     var id: Date { day }
 }
 
 struct Stats {
-    var sessions: [Session]
-    var calendar: Calendar = .current
+    let sessions: [Session]
+    private let calendar: Calendar
+    private let totals: [Date: Double]
+
+    init(sessions: [Session], calendar: Calendar = .current) {
+        self.sessions = sessions
+        self.calendar = calendar
+        totals = sessions.reduce(into: [:]) { totals, session in
+            totals[calendar.startOfDay(for: session.start), default: 0] += session.minutes
+        }
+    }
 
     func minutes(on day: Date) -> Double {
-        sessions.filter { calendar.isDate($0.start, inSameDayAs: day) }.reduce(0) { $0 + $1.minutes }
+        totals[calendar.startOfDay(for: day), default: 0]
     }
 
     func week(containing day: Date) -> [DayTotal] {
@@ -25,7 +34,7 @@ struct Stats {
         week(containing: day).reduce(0) { $0 + $1.minutes }
     }
 
-    func hitGoal(on day: Date, goal: Int) -> Bool {
+    private func hitGoal(on day: Date, goal: Int) -> Bool {
         let m = minutes(on: day)
         return goal > 0 ? m >= Double(goal) : m > 0
     }
@@ -57,8 +66,7 @@ struct Stats {
         var result: [String] = []
         for s in sessions.sorted(by: { $0.start > $1.start }) {
             let label = s.label.trimmingCharacters(in: .whitespaces)
-            if label.isEmpty || seen.contains(label.lowercased()) { continue }
-            seen.insert(label.lowercased())
+            guard !label.isEmpty, seen.insert(label.lowercased()).inserted else { continue }
             result.append(label)
             if result.count == limit { break }
         }
@@ -90,8 +98,8 @@ enum CSV {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    static func escape(_ value: String) -> String {
-        guard value.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" }) else { return value }
+    private static func escape(_ value: String) -> String {
+        guard value.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return value }
         return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 }

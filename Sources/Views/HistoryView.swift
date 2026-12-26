@@ -11,7 +11,8 @@ struct HistoryView: View {
 
     var body: some View {
         let all = state.stats
-        let stats = Stats(sessions: filtered)
+        let stats = filter.isEmpty ? all : Stats(sessions: filtered)
+        let labels = all.allLabels()
         let goal = state.settings.dailyGoalMinutes
         let today = stats.minutes(on: state.now)
         VStack(alignment: .leading, spacing: 10) {
@@ -36,9 +37,11 @@ struct HistoryView: View {
                     Text("\(Int(min(today / Double(goal), 9.99) * 100))% of \(goal) min goal").font(.caption)
                 }
             }
-            Chart(stats.week(containing: state.now)) { d in
-                BarMark(x: .value("Day", d.day, unit: .day), y: .value("Minutes", d.minutes))
-                    .foregroundStyle(Calendar.current.isDateInToday(d.day) ? Color.red : Color.red.opacity(0.45))
+            Chart {
+                ForEach(stats.week(containing: state.now)) { d in
+                    BarMark(x: .value("Day", d.day, unit: .day), y: .value("Minutes", d.minutes))
+                        .foregroundStyle(Calendar.current.isDateInToday(d.day) ? Color.red : Color.red.opacity(0.45))
+                }
                 if goal > 0 { RuleMark(y: .value("Goal", goal)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [3])) }
             }
             .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.narrow), centered: true) } }
@@ -48,14 +51,17 @@ struct HistoryView: View {
             HStack {
                 Picker("Label", selection: $filter) {
                     Text("All labels").tag("")
-                    ForEach(all.allLabels(), id: \.self) { Text($0).tag($0) }
+                    ForEach(labels, id: \.self) { Text($0).tag($0) }
                 }
                 .labelsHidden()
-                Button { state.exportCSV(filtered) } label: { Label("CSV", systemImage: "square.and.arrow.up") }
+                .onChange(of: labels) {
+                    if !labels.contains(filter) { filter = "" }
+                }
+                Button { state.exportCSV(stats.sessions) } label: { Label("CSV", systemImage: "square.and.arrow.up") }
                     .help("Export these sessions to CSV")
             }
 
-            if filtered.isEmpty {
+            if stats.sessions.isEmpty {
                 Text("No sessions yet. Finished or stopped focus sessions show up here.")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,7 +74,7 @@ struct HistoryView: View {
                             HStack {
                                 Text(group.day, format: .dateTime.weekday(.wide).month().day())
                                 Spacer()
-                                Text("\(Int(group.sessions.reduce(0) { $0 + $1.minutes })) min")
+                                Text("\(Int(stats.minutes(on: group.day))) min")
                             }
                         }
                     }

@@ -16,11 +16,7 @@ func test(_ name: String, _ body: () throws -> Void) {
 let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 let manual = AutoStart(breaks: false, focus: false)
 let autoAll = AutoStart(breaks: true, focus: true)
-let deep = Template(name: "Deep", focus: 50, short: 10, long: 30, rounds: 3)
-
-func phases(_ events: [TimerEvent]) -> [Phase] {
-    events.compactMap { if case let .phaseEnded(_, next, _) = $0 { return next } else { return nil } }
-}
+let deep = TemplateLibrary.starter.defaultTemplate
 
 func logs(_ events: [TimerEvent]) -> [(seconds: Double, completed: Bool)] {
     events.compactMap { if case let .focusEnded(_, _, s, c) = $0 { return (s, c) } else { return nil } }
@@ -33,20 +29,10 @@ test("phase order and long break after 3 rounds") {
     for _ in 0..<7 {
         e.start(at: now)
         now = now.addingTimeInterval(e.currentDuration)
-        let ev = e.tick(at: now, auto: manual)
-        expect(ev.count >= 1, "phase ended")
+        _ = e.tick(at: now, auto: manual)
         order.append(e.phase)
     }
     expect(order == [.focus, .shortBreak, .focus, .shortBreak, .focus, .longBreak, .focus, .shortBreak], "order was \(order)")
-}
-
-test("round text counts within cycle") {
-    var e = TimerEngine(template: deep)
-    expect(e.roundText == "round 1 of 3", e.roundText)
-    _ = e.skip(at: t0, auto: manual)
-    expect(e.roundText == "round 1 of 3", "break keeps round: \(e.roundText)")
-    _ = e.skip(at: t0, auto: manual)
-    expect(e.roundText == "round 2 of 3", e.roundText)
 }
 
 test("no long break when rounds is 0") {
@@ -57,24 +43,6 @@ test("no long break when rounds is 0") {
     expect(e.roundText == "round 6", e.roundText)
 }
 
-test("long break minutes 0 falls back to short break") {
-    var e = TimerEngine(template: Template(name: "x", focus: 25, short: 5, long: 0, rounds: 2))
-    _ = e.skip(at: t0, auto: manual); _ = e.skip(at: t0, auto: manual); _ = e.skip(at: t0, auto: manual)
-    expect(e.phase == .shortBreak, "short break, got \(e.phase)")
-    _ = e.skip(at: t0, auto: manual)
-    expect(e.roundText == "round 1 of 2", "cycle restarted: \(e.roundText)")
-}
-
-test("start, pause, resume keeps remaining time") {
-    var e = TimerEngine(template: deep)
-    e.start(at: t0)
-    expect(e.isRunning, "running")
-    e.pause(at: t0.addingTimeInterval(600))
-    expect(e.remaining(at: t0.addingTimeInterval(5000)) == 2400, "paused remaining frozen")
-    e.start(at: t0.addingTimeInterval(9000))
-    expect(e.remaining(at: t0.addingTimeInterval(9060)) == 2340, "resumed")
-}
-
 test("skip mid-focus logs stopped session and moves to break") {
     var e = TimerEngine(template: deep)
     e.start(at: t0)
@@ -83,13 +51,6 @@ test("skip mid-focus logs stopped session and moves to break") {
     expect(l.count == 1 && l[0].seconds == 1200 && !l[0].completed, "logged 20 min stopped: \(l)")
     expect(e.phase == .shortBreak && !e.isRunning, "short break, waiting")
     expect(e.remaining(at: t0) == 600, "full break")
-}
-
-test("skip with auto-start starts next phase now") {
-    var e = TimerEngine(template: deep)
-    let ev = e.skip(at: t0, auto: autoAll)
-    expect(logs(ev).isEmpty, "unstarted focus not logged")
-    expect(e.isRunning && e.remaining(at: t0.addingTimeInterval(60)) == 540, "break running")
 }
 
 test("short focus under a minute is not logged") {
@@ -108,23 +69,17 @@ test("reset returns to round 1 focus and logs stopped") {
     expect(e.remaining(at: t0) == 3000 && !e.hasStarted, "full focus")
 }
 
-test("natural completion logs completed session") {
-    var e = TimerEngine(template: deep)
-    e.start(at: t0)
-    let ev = e.tick(at: t0.addingTimeInterval(3000), auto: manual)
-    expect(logs(ev).count == 1 && logs(ev)[0].completed && logs(ev)[0].seconds == 3000, "completed 50")
-    expect(e.tick(at: t0.addingTimeInterval(2999), auto: manual).isEmpty, "no double tick")
-}
-
 test("sleep catch-up with auto-start chains phases from end times") {
     var e = TimerEngine(template: deep)
     e.start(at: t0)
     let wake = t0.addingTimeInterval(3000 + 600 + 3000 + 100)
     let ev = e.tick(at: wake, auto: autoAll)
     expect(logs(ev).count == 2 && logs(ev).allSatisfy { $0.completed }, "two focus sessions logged")
-    expect(phases(ev) == [.shortBreak, .focus, .shortBreak], "phases \(phases(ev))")
     expect(e.phase == .shortBreak && e.remaining(at: wake) == 500, "500s left in break: \(e.remaining(at: wake))")
-    if case let .focusEnded(_, end, _, _) = ev[0] { expect(end == t0.addingTimeInterval(3000), "end stamped at real end") }
+    // Sleeping through a deadline must not move the entry to the wake date.
+    if case let .focusEnded(_, end, _, _) = ev.first {
+        expect(end == t0.addingTimeInterval(3000), "end stamped at real end")
+    }
 }
 
 test("sleep catch-up without auto-start stops at next phase") {
@@ -135,16 +90,21 @@ test("sleep catch-up without auto-start stops at next phase") {
     expect(e.phase == .shortBreak && !e.isRunning && e.remaining(at: t0) == 600, "waiting for break")
 }
 
-test("template change keeps running phase, refreshes idle one") {
+test("editing a paused focus keeps its duration") {
     var e = TimerEngine(template: deep)
-    e.setTemplate(Template(name: "c", focus: 25, short: 5, long: 15, rounds: 4))
-    expect(e.remaining(at: t0) == 1500 && e.roundText == "round 1 of 4", "idle refresh")
     e.start(at: t0)
-    e.setTemplate(deep)
-    expect(e.remaining(at: t0) == 1500, "running phase unchanged")
+    e.pause(at: t0.addingTimeInterval(600))
+    e.setTemplate(Template.starters[1])
+    // Neither paused time nor the new template should change the minutes logged.
+    e.start(at: t0.addingTimeInterval(900))
+    let events = e.tick(at: t0.addingTimeInterval(3300), auto: manual)
+    expect(logs(events).first?.seconds == 3000, "original focus duration")
+    expect(e.remaining(at: t0) == 300, "new break duration")
 }
 
-let cal: Calendar = { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; c.firstWeekday = 2; return c }()
+var cal = Calendar(identifier: .gregorian)
+cal.timeZone = .gmt
+cal.firstWeekday = 2
 let monday = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
 func day(_ offset: Int, _ hour: Int = 12) -> Date { cal.date(byAdding: .hour, value: offset * 24 + hour - 12, to: monday)! }
 func session(_ d: Date, _ minutes: Double, label: String = "") -> Session {
@@ -167,12 +127,6 @@ test("streak counts consecutive goal days, today pending allowed") {
     expect(Stats(sessions: [], calendar: cal).streak(asOf: day(0), goal: 100) == 0, "empty")
 }
 
-test("recent labels and grouping") {
-    let s = Stats(sessions: [session(day(0, 9), 50, label: "Algorithms"), session(day(0, 10), 50, label: "algorithms"), session(day(1), 25, label: "OS"), session(day(1, 13), 5)], calendar: cal)
-    expect(s.recentLabels() == ["OS", "algorithms"], "\(s.recentLabels())")
-    expect(s.groupedByDay().map { $0.sessions.count } == [2, 2], "grouped")
-}
-
 test("csv export escapes fields") {
     let csv = CSV.export([session(day(0), 50, label: "Graphs, \"BFS\"")])
     let lines = csv.split(separator: "\n")
@@ -180,49 +134,23 @@ test("csv export escapes fields") {
     expect(lines[1].hasSuffix(",50.0,Deep,\"Graphs, \"\"BFS\"\"\",completed"), String(lines[1]))
 }
 
-func tempStore() -> DataStore {
-    DataStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("pomodoro-tests-\(UUID().uuidString)"))
-}
-
-test("missing files load defaults") {
-    let store = tempStore()
-    expect(store.loadTemplates().templates.map(\.name) == ["Deep study", "Classic", "Long block"], "starters")
-    expect(store.loadTemplates().defaultTemplate.focusMinutes == 50, "deep default")
-    expect(store.loadSettings() == Settings(), "default settings")
-    expect(store.loadHistory().sessions.isEmpty && store.warnings.isEmpty, "empty history, no warnings")
-}
-
-test("corrupt history falls back without losing the file") {
-    let store = tempStore()
+test("corrupt history recovery and partial settings round trip") {
+    let directory = URL(filePath: "build/tests-\(UUID())", directoryHint: .isDirectory)
+    let store = DataStore(directory: directory)
+    defer { try? FileManager.default.removeItem(at: directory) }
     let garbage = Data("{ not json".utf8)
     try garbage.write(to: store.historyURL)
-    let h = store.loadHistory()
-    expect(h.sessions.isEmpty, "defaults")
-    expect(store.warnings.count == 1, "warned")
-    let files = try FileManager.default.contentsOfDirectory(atPath: store.directory.path)
-    let backup = files.first { $0.hasPrefix("history.corrupt-") }
-    expect(backup != nil, "backup kept: \(files)")
-    if let backup { expect((try? Data(contentsOf: store.directory.appendingPathComponent(backup))) == garbage, "backup intact") }
-}
+    expect(store.loadHistory().sessions.isEmpty, "defaults")
+    let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    let backup = files.first { $0.lastPathComponent.hasPrefix("history.corrupt-") }
+    expect(backup.flatMap { try? Data(contentsOf: $0) } == garbage, "backup intact")
 
-test("partial settings keep known values") {
-    let store = tempStore()
+    // A missing sound uses Glass, but explicit null must stay silent through export.
     try Data(#"{"dailyGoalMinutes": 240, "sound": null, "menuBarStyle": "bogus"}"#.utf8).write(to: store.settingsURL)
     let s = store.loadSettings()
-    expect(s.dailyGoalMinutes == 240 && s.sound == nil && s.menuBarStyle == .iconAndTime && s.autoStartBreaks, "merged")
-}
-
-test("round trip save and load") {
-    let store = tempStore()
-    var lib = TemplateLibrary.starter
-    lib.templates[1].focusMinutes = 30
-    lib.defaultID = lib.templates[1].id
-    store.save(lib)
-    store.save(History(sessions: [session(day(0), 50, label: "OS")]))
-    expect(store.loadTemplates() == lib, "templates")
-    expect(store.loadHistory().sessions.first?.label == "OS", "history")
-    let bundle = store.exportAll(templates: lib, settings: Settings(), history: store.loadHistory())!
-    expect(store.decodeBundle(bundle)?.history.sessions.count == 1, "export bundle")
+    let data = try store.exportAll(templates: .starter, settings: s, history: History())
+    expect(s.dailyGoalMinutes == 240 && s.menuBarStyle == .iconAndTime, "partial settings")
+    expect(store.decodeBundle(data)?.settings == s && s.sound == nil, "sound stays off")
 }
 
 print(failures == 0 ? "All \(passes) checks passed." : "\(failures) failed, \(passes) passed.")

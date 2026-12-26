@@ -11,9 +11,10 @@ struct PanelView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.borderless)
-                    .help("Quit Pomodoro")
+                    .keyboardShortcut("q")
+                    .help("Quit Pomodoro (⌘Q)")
             }
             if let message = state.message {
                 HStack(alignment: .top) {

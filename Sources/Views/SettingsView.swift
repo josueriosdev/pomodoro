@@ -3,7 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
     @State private var confirmReset = false
-    private let sounds = Sounds.available()
+    @State private var sounds: [String] = []
 
     var body: some View {
         ScrollView {
@@ -82,12 +82,13 @@ struct SettingsView: View {
             }
             .padding(.trailing, 8)
         }
+        .onAppear { sounds = Sounds.available() }
     }
 }
 
 struct SettingsGroup<Content: View>: View {
     let title: String
-    @ViewBuilder let content: Content
+    let content: Content
 
     init(_ title: String, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -105,6 +106,7 @@ struct SettingsGroup<Content: View>: View {
 struct TemplatesSection: View {
     @EnvironmentObject var state: AppState
     @State private var editing: UUID?
+    @State private var pendingDelete: UUID?
 
     var body: some View {
         SettingsGroup("Templates") {
@@ -131,14 +133,33 @@ struct TemplatesSection: View {
                                 Button("Duplicate") { state.duplicate(t) }
                                 Button("Set as default") { state.makeDefault(t) }
                                 Divider()
-                                Button("Delete", role: .destructive) { state.delete(t) }.disabled(state.library.templates.count < 2)
+                                Button("Delete", role: .destructive) {
+                                    if state.currentTemplate.id == t.id && state.engine.hasStarted {
+                                        pendingDelete = t.id
+                                    } else {
+                                        state.delete(t)
+                                    }
+                                }
+                                .disabled(state.library.templates.count < 2)
                             } label: { Image(systemName: "ellipsis") }
                                 .menuStyle(.borderlessButton)
                                 .menuIndicator(.hidden)
                                 .fixedSize()
                         }
                         .buttonStyle(.borderless)
-                        if editing == t.id { TemplateEditor(template: t) }
+                        if pendingDelete == t.id {
+                            HStack {
+                                Text("Delete and reset the timer?").font(.caption)
+                                Spacer()
+                                Button("Cancel") { pendingDelete = nil }
+                                Button("Delete", role: .destructive) {
+                                    pendingDelete = nil
+                                    state.delete(t)
+                                }
+                            }
+                        } else if editing == t.id {
+                            TemplateEditor(template: t)
+                        }
                     }
                     .padding(6)
                     .background(Color.secondary.opacity(state.currentTemplate.id == t.id ? 0.12 : 0.05), in: RoundedRectangle(cornerRadius: 6))
@@ -168,10 +189,10 @@ struct TemplateEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             TextField("Name", text: binding(\.name)).textFieldStyle(.roundedBorder)
-            row("Focus", "\(binding(\.focusMinutes).wrappedValue) min", binding(\.focusMinutes), 1...600)
-            row("Short break", "\(binding(\.shortBreakMinutes).wrappedValue) min", binding(\.shortBreakMinutes), 0...600)
-            row("Long break", "\(binding(\.longBreakMinutes).wrappedValue) min", binding(\.longBreakMinutes), 0...600)
-            let rounds = binding(\.roundsBeforeLongBreak).wrappedValue
+            row("Focus", "\(template.focusMinutes) min", binding(\.focusMinutes), 1...600)
+            row("Short break", "\(template.shortBreakMinutes) min", binding(\.shortBreakMinutes), 0...600)
+            row("Long break", "\(template.longBreakMinutes) min", binding(\.longBreakMinutes), 0...600)
+            let rounds = template.roundsBeforeLongBreak
             row("Long break after", rounds == 0 ? "never" : "\(rounds) rounds", binding(\.roundsBeforeLongBreak), 0...50)
         }
         .font(.callout)
@@ -207,7 +228,7 @@ struct ShortcutRecorder: View {
     }
 
     private func start() {
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         state.recordingShortcut = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53 { stop(); return nil }

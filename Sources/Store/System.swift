@@ -48,10 +48,23 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
+enum StatusItemMenu {
+    // MenuBarExtra has no right-click menu, so catch right-clicks on its status bar window.
+    static func install() -> Any? {
+        NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { event in
+            guard let window = event.window, String(describing: type(of: window)).contains("StatusBarWindow"),
+                  let view = window.contentView else { return event }
+            let menu = NSMenu()
+            menu.addItem(withTitle: "Quit Pomodoro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4), in: view)
+            return nil
+        }
+    }
+}
+
 enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
 
-    @discardableResult
     static func set(_ enabled: Bool) -> String? {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
@@ -69,6 +82,7 @@ final class HotKey {
 
     init() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        // Carbon passes this unretained pointer back until we remove the handler.
         let me = Unmanaged.passUnretained(self).toOpaque()
         InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
             guard let userData else { return noErr }
@@ -78,12 +92,17 @@ final class HotKey {
         }, 1, &spec, me, &handlerRef)
     }
 
-    @discardableResult
+    deinit {
+        unregister()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+    }
+
     func register(_ shortcut: Shortcut) -> Bool {
         unregister()
+        guard handlerRef != nil else { return false }
         let id = EventHotKeyID(signature: OSType(0x504F4D4F), id: 1)
         let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
-        return status == noErr
+        return status == noErr && hotKeyRef != nil
     }
 
     func unregister() {
@@ -97,7 +116,7 @@ enum Files {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
     }
 
-    static func export(data: Data, name: String) -> URL? {
+    static func export(data: Data, name: String) throws -> URL {
         let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
         var url = exportDirectory.appendingPathComponent(name)
         var n = 2
@@ -105,25 +124,25 @@ enum Files {
             url = exportDirectory.appendingPathComponent("\(base) \(n).\(ext)")
             n += 1
         }
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        try data.write(to: url, options: .withoutOverwriting)
         NSWorkspace.shared.activateFileViewerSelecting([url])
         return url
     }
 
-    static func open(type: String, done: @escaping (Data?) -> Void) {
+    static func openJSON(done: @escaping (URL) -> Void) {
         for window in NSApp.windows where window.isVisible && String(describing: Swift.type(of: window)).contains("MenuBarExtra") {
             window.orderOut(nil)
         }
         DispatchQueue.main.async {
             NSApp.setActivationPolicy(.regular)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.init(filenameExtension: type) ?? .data]
+            panel.allowedContentTypes = [.json]
             panel.allowsMultipleSelection = false
             panel.level = .modalPanel
             let response = panel.runModal()
             NSApp.setActivationPolicy(.accessory)
-            done(response == .OK ? panel.url.flatMap { try? Data(contentsOf: $0) } : nil)
+            if response == .OK, let url = panel.url { done(url) }
         }
     }
 }

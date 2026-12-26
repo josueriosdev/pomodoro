@@ -1,6 +1,6 @@
 import Foundation
 
-struct Template: Codable, Identifiable, Equatable, Hashable {
+struct Template: Codable, Identifiable, Equatable {
     var id: UUID
     var name: String
     var focusMinutes: Int
@@ -8,8 +8,8 @@ struct Template: Codable, Identifiable, Equatable, Hashable {
     var longBreakMinutes: Int
     var roundsBeforeLongBreak: Int
 
-    init(id: UUID = UUID(), name: String, focus: Int, short: Int, long: Int, rounds: Int) {
-        self.id = id
+    init(name: String, focus: Int, short: Int, long: Int, rounds: Int) {
+        self.id = UUID()
         self.name = name
         self.focusMinutes = focus
         self.shortBreakMinutes = short
@@ -61,14 +61,16 @@ struct TemplateLibrary: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        templates = try c.decodeIfPresent([Template].self, forKey: .templates) ?? []
+        templates = try c.decode([Template].self, forKey: .templates)
+        guard !templates.isEmpty, Set(templates.map(\.id)).count == templates.count else {
+            throw DecodingError.dataCorruptedError(forKey: .templates, in: c, debugDescription: "Expected templates with unique IDs")
+        }
         defaultID = try c.decodeIfPresent(UUID.self, forKey: .defaultID)
-        if templates.isEmpty { self = .starter }
+        if !templates.contains(where: { $0.id == defaultID }) { defaultID = templates.first?.id }
     }
 
     static var starter: TemplateLibrary {
-        let list = Template.starters.map { Template(name: $0.name, focus: $0.focusMinutes, short: $0.shortBreakMinutes, long: $0.longBreakMinutes, rounds: $0.roundsBeforeLongBreak) }
-        return TemplateLibrary(templates: list, defaultID: list.first?.id)
+        TemplateLibrary(templates: Template.starters, defaultID: Template.starters.first?.id)
     }
 
     var defaultTemplate: Template {
@@ -128,27 +130,30 @@ struct Settings: Codable, Equatable {
     init() {}
 
     init(from decoder: Decoder) throws {
-        let d = Settings()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        autoStartBreaks = (try? c.decodeIfPresent(Bool.self, forKey: .autoStartBreaks)) ?? d.autoStartBreaks
-        autoStartFocus = (try? c.decodeIfPresent(Bool.self, forKey: .autoStartFocus)) ?? d.autoStartFocus
-        if c.contains(.sound) { sound = try? c.decodeIfPresent(String.self, forKey: .sound) } else { sound = d.sound }
-        volume = min(max((try? c.decodeIfPresent(Double.self, forKey: .volume)) ?? d.volume, 0), 1)
-        notifications = (try? c.decodeIfPresent(Bool.self, forKey: .notifications)) ?? d.notifications
-        menuBarStyle = (try? c.decodeIfPresent(MenuBarStyle.self, forKey: .menuBarStyle)) ?? d.menuBarStyle
-        focusIcon = (try? c.decodeIfPresent(String.self, forKey: .focusIcon)) ?? d.focusIcon
-        breakIcon = (try? c.decodeIfPresent(String.self, forKey: .breakIcon)) ?? d.breakIcon
-        dailyGoalMinutes = max((try? c.decodeIfPresent(Int.self, forKey: .dailyGoalMinutes)) ?? d.dailyGoalMinutes, 0)
-        launchAtLogin = (try? c.decodeIfPresent(Bool.self, forKey: .launchAtLogin)) ?? d.launchAtLogin
-        shortcutEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .shortcutEnabled)) ?? d.shortcutEnabled
-        shortcut = (try? c.decodeIfPresent(Shortcut.self, forKey: .shortcut)) ?? d.shortcut
-        currentLabel = (try? c.decodeIfPresent(String.self, forKey: .currentLabel)) ?? d.currentLabel
+        autoStartBreaks = (try? c.decode(Bool.self, forKey: .autoStartBreaks)) ?? autoStartBreaks
+        autoStartFocus = (try? c.decode(Bool.self, forKey: .autoStartFocus)) ?? autoStartFocus
+        if c.contains(.sound) { sound = try? c.decodeIfPresent(String.self, forKey: .sound) }
+        volume = min(max((try? c.decode(Double.self, forKey: .volume)) ?? volume, 0), 1)
+        notifications = (try? c.decode(Bool.self, forKey: .notifications)) ?? notifications
+        menuBarStyle = (try? c.decode(MenuBarStyle.self, forKey: .menuBarStyle)) ?? menuBarStyle
+        focusIcon = (try? c.decode(String.self, forKey: .focusIcon)) ?? focusIcon
+        breakIcon = (try? c.decode(String.self, forKey: .breakIcon)) ?? breakIcon
+        dailyGoalMinutes = min(1440, max((try? c.decode(Int.self, forKey: .dailyGoalMinutes)) ?? dailyGoalMinutes, 0))
+        launchAtLogin = (try? c.decode(Bool.self, forKey: .launchAtLogin)) ?? launchAtLogin
+        shortcutEnabled = (try? c.decode(Bool.self, forKey: .shortcutEnabled)) ?? shortcutEnabled
+        shortcut = (try? c.decode(Shortcut.self, forKey: .shortcut)) ?? shortcut
+        if shortcut.modifiers & (Shortcut.controlFlag | Shortcut.optionFlag | Shortcut.commandFlag) == 0 {
+            shortcut = .standard
+        }
+        currentLabel = (try? c.decode(String.self, forKey: .currentLabel)) ?? currentLabel
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(autoStartBreaks, forKey: .autoStartBreaks)
         try c.encode(autoStartFocus, forKey: .autoStartFocus)
+        // Explicit null means sound is off. A missing key uses the default.
         try c.encode(sound, forKey: .sound)
         try c.encode(volume, forKey: .volume)
         try c.encode(notifications, forKey: .notifications)
@@ -168,7 +173,7 @@ struct Settings: Codable, Equatable {
     }
 }
 
-struct Session: Codable, Identifiable, Equatable {
+struct Session: Codable, Identifiable {
     var id = UUID()
     var start: Date
     var end: Date
@@ -178,8 +183,19 @@ struct Session: Codable, Identifiable, Equatable {
     var completed: Bool
 }
 
-struct History: Codable, Equatable {
+struct History: Codable {
     var sessions: [Session] = []
+
+    init(sessions: [Session] = []) { self.sessions = sessions }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try c.decode([Session].self, forKey: .sessions)
+        guard sessions.allSatisfy({ (0...600).contains($0.minutes) }),
+              Set(sessions.map(\.id)).count == sessions.count else {
+            throw DecodingError.dataCorruptedError(forKey: .sessions, in: c, debugDescription: "Invalid minutes or duplicate session IDs")
+        }
+    }
 }
 
 struct ExportBundle: Codable {

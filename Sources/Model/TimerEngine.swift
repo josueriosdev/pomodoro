@@ -1,6 +1,6 @@
 import Foundation
 
-enum Phase: String, Codable {
+enum Phase {
     case focus, shortBreak, longBreak
 
     var title: String {
@@ -14,36 +14,36 @@ enum Phase: String, Codable {
     var isBreak: Bool { self != .focus }
 }
 
-struct AutoStart: Equatable {
+struct AutoStart {
     var breaks: Bool
     var focus: Bool
 
     func applies(to phase: Phase) -> Bool { phase == .focus ? focus : breaks }
 }
 
-enum TimerEvent: Equatable {
+enum TimerEvent {
     case focusEnded(start: Date, end: Date, seconds: Double, completed: Bool)
     case phaseEnded(Phase, next: Phase, natural: Bool)
 }
 
-struct TimerEngine: Equatable {
+struct TimerEngine {
     static let minimumLoggedSeconds: Double = 60
 
     private(set) var template: Template
     private(set) var phase: Phase = .focus
-    private(set) var completedInCycle = 0
-    private(set) var endDate: Date?
-    private(set) var pausedRemaining: TimeInterval
-    private(set) var focusStart: Date?
+    private var completedInCycle = 0
+    private var endDate: Date?
+    private var pausedRemaining: TimeInterval?
+    private var startedDuration: TimeInterval?
+    private var focusStart: Date?
 
     init(template: Template) {
         self.template = template.sanitized
-        pausedRemaining = TimeInterval(self.template.focusMinutes * 60)
     }
 
     var isRunning: Bool { endDate != nil }
 
-    func duration(of phase: Phase) -> TimeInterval {
+    private func duration(of phase: Phase) -> TimeInterval {
         switch phase {
         case .focus: return TimeInterval(template.focusMinutes * 60)
         case .shortBreak: return TimeInterval(template.shortBreakMinutes * 60)
@@ -51,10 +51,10 @@ struct TimerEngine: Equatable {
         }
     }
 
-    var currentDuration: TimeInterval { duration(of: phase) }
+    var currentDuration: TimeInterval { startedDuration ?? duration(of: phase) }
 
     func remaining(at now: Date) -> TimeInterval {
-        guard let endDate else { return pausedRemaining }
+        guard let endDate else { return pausedRemaining ?? currentDuration }
         return max(0, endDate.timeIntervalSince(now))
     }
 
@@ -65,10 +65,10 @@ struct TimerEngine: Equatable {
     }
 
     var hasStarted: Bool {
-        isRunning || phase != .focus || completedInCycle > 0 || focusStart != nil || pausedRemaining < currentDuration
+        startedDuration != nil || phase != .focus || completedInCycle > 0
     }
 
-    var round: Int { max(1, completedInCycle + (phase == .focus ? 1 : 0)) }
+    private var round: Int { max(1, completedInCycle + (phase == .focus ? 1 : 0)) }
 
     var roundText: String {
         let r = template.roundsBeforeLongBreak
@@ -77,8 +77,8 @@ struct TimerEngine: Equatable {
 
     mutating func start(at now: Date) {
         guard !isRunning else { return }
-        if pausedRemaining <= 0 { pausedRemaining = currentDuration }
-        endDate = now.addingTimeInterval(pausedRemaining)
+        startedDuration = currentDuration
+        endDate = now.addingTimeInterval(pausedRemaining ?? currentDuration)
         if phase == .focus && focusStart == nil { focusStart = now }
     }
 
@@ -94,10 +94,9 @@ struct TimerEngine: Equatable {
 
     mutating func tick(at now: Date, auto: AutoStart) -> [TimerEvent] {
         var events: [TimerEvent] = []
-        var guardCount = 0
-        while let end = endDate, now >= end, guardCount < 10_000 {
+        // Anchor each phase to the previous deadline so sleep does not shift the schedule.
+        while let end = endDate, now >= end {
             events += advance(at: end, natural: true, auto: auto)
-            guardCount += 1
         }
         return events
     }
@@ -109,22 +108,25 @@ struct TimerEngine: Equatable {
     mutating func reset(at now: Date) -> [TimerEvent] {
         var events: [TimerEvent] = []
         if let logged = focusLog(at: now, completed: false) { events.append(logged) }
-        phase = .focus
-        completedInCycle = 0
-        endDate = nil
-        focusStart = nil
-        pausedRemaining = duration(of: .focus)
+        self = TimerEngine(template: template)
         return events
     }
 
     mutating func setTemplate(_ newTemplate: Template) {
-        let wasFresh = !hasStarted
         template = newTemplate.sanitized
-        if wasFresh {
-            pausedRemaining = currentDuration
-        } else if !isRunning {
-            pausedRemaining = min(pausedRemaining, currentDuration)
+        if startedDuration == nil && currentDuration == 0 {
+            begin(.focus)
         }
+    }
+
+    private mutating func begin(_ next: Phase) {
+        phase = next
+        focusStart = nil
+        startedDuration = nil
+        pausedRemaining = nil
+        endDate = nil
+        let rounds = template.roundsBeforeLongBreak
+        if next == .focus && rounds > 0 && completedInCycle >= rounds { completedInCycle = 0 }
     }
 
     private func focusLog(at time: Date, completed: Bool) -> TimerEvent? {
@@ -151,17 +153,8 @@ struct TimerEngine: Equatable {
         }
         let next = nextPhase()
         events.append(.phaseEnded(finished, next: next, natural: natural))
-        phase = next
-        focusStart = nil
-        let rounds = template.roundsBeforeLongBreak
-        if next == .focus && rounds > 0 && completedInCycle >= rounds { completedInCycle = 0 }
-        if auto.applies(to: next) {
-            endDate = time.addingTimeInterval(currentDuration)
-            if next == .focus { focusStart = time }
-        } else {
-            endDate = nil
-            pausedRemaining = currentDuration
-        }
+        begin(next)
+        if auto.applies(to: next) { start(at: time) }
         return events
     }
 }
