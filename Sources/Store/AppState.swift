@@ -75,7 +75,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    // Ignore a click aimed at a phase that expired since the last screen update.
     @discardableResult
     private func tick(_ date: Date) -> Bool {
         now = date
@@ -86,6 +85,7 @@ final class AppState: ObservableObject {
         return true
     }
 
+    // If a phase expired since the last screen update, the click only catches up the timer.
     func toggle() {
         guard !tick(Date()) else { return }
         engine.toggle(at: now)
@@ -236,11 +236,13 @@ final class AppState: ObservableObject {
             guard let self else { return }
             do {
                 let data = try Data(contentsOf: url)
-                guard let bundle = store.decodeBundle(data) else {
+                guard var bundle = store.decodeBundle(data) else {
                     message = "That file isn't a supported Pomodoro export."
                     return
                 }
+                bundle.settings.launchAtLogin = settings.launchAtLogin
                 try store.backupAll()
+                try store.replaceAll(with: bundle, previous: ExportBundle(templates: library, settings: settings, history: history))
                 message = "Imported \(bundle.history.sessions.count) sessions and \(bundle.templates.templates.count) templates."
                 pendingTemplate = nil
                 engine = TimerEngine(template: bundle.templates.defaultTemplate)

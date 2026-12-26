@@ -72,7 +72,7 @@ struct TimerEngine {
 
     var roundText: String {
         let r = template.roundsBeforeLongBreak
-        return r > 0 ? "round \(round) of \(r)" : "round \(round)"
+        return r > 0 ? "round \(min(round, r)) of \(r)" : "round \(round)"
     }
 
     mutating func start(at now: Date) {

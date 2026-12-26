@@ -1,15 +1,42 @@
-# Pomodoro
+<p align="center">
+  <img src="assets/icon.png" width="128" alt="Pomodoro icon">
+</p>
 
-Pomodoro is a focus and break timer for the Mac menu bar.
+<h1 align="center">Pomodoro</h1>
 
-- Edit timer templates, choose which phases start automatically, and pick a countdown style and icons.
-- Start or pause with a global shortcut (⌃⌥P by default). Choose a sound and enable notifications.
-- Label sessions and track a daily goal, a seven-day chart, and a streak.
-- Filter history by label, export CSV, or export and import all data as JSON.
+<p align="center">A simple focus timer that lives in your Mac menu bar.</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/SwiftUI-F05138?logo=swift&logoColor=white" alt="SwiftUI">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <img src="assets/timer.png" width="300" alt="Timer tab">
+  &nbsp;&nbsp;
+  <img src="assets/settings.png" width="300" alt="Settings tab">
+</p>
+
+## Features
+
+- Countdown in the menu bar, with a progress ring and round counter in the panel
+- Templates you can edit, such as 50/10, 25/5 or 90/20
+- Optional labels for each session, like "Algorithms"
+- Daily goal, 7-day chart and streak
+- Sounds, notifications and a global start/pause shortcut (⌃⌥P)
+- History export to CSV, plus full data export and import
+- No accounts, no network, no tracking
 
 ## Install
 
-Requires macOS 14 or later and the Xcode Command Line Tools. Install the tools with `xcode-select --install`.
+You need macOS 14 or later and the Xcode Command Line Tools:
+
+```sh
+xcode-select --install
+```
+
+Then build and install:
 
 ```sh
 git clone https://github.com/josueriosdev/pomodoro.git
@@ -17,16 +44,33 @@ cd pomodoro
 ./build.sh
 ```
 
-The script builds for your Mac, signs the app locally, and launches it from `~/Applications/Pomodoro.app`. Look in the menu bar. Launch at login is off by default.
+This puts `Pomodoro.app` in `~/Applications` and starts it. Look for 🍅 in the menu bar.
 
-Run the tests with `./build.sh test`.
+## Use
+
+- Click 🍅 to open the panel.
+- Press ⌃⌥P anywhere to start or pause.
+- Right-click 🍅, or press ⌘Q in the panel, to quit.
 
 ## Data
 
-Settings, templates, and history live in `~/Library/Application Support/Pomodoro/` as JSON. Pomodoro moves corrupt files aside and loads defaults. It backs up your files before importing data or resetting settings. Exports go to `~/Downloads`.
+Your templates, settings and history are saved as JSON in `~/Library/Application Support/Pomodoro/`. If a file gets corrupted, the app sets it aside and starts with defaults. Exports go to `~/Downloads`.
 
-The timer catches up after sleep. Focus sessions under a minute are omitted from history.
+## Tests
+
+```sh
+./build.sh test
+```
 
 ## Uninstall
 
-Turn off launch at login in Settings, click Quit (or press ⌘Q) in the panel, and move `~/Applications/Pomodoro.app` to the Trash. To delete your data too, remove `~/Library/Application Support/Pomodoro/`.
+If you turned on Launch at login, turn it off in Settings. Then quit the app and run:
+
+```sh
+rm -rf ~/Applications/Pomodoro.app
+rm -rf ~/Library/Application\ Support/Pomodoro   # optional: deletes your data
+```
+
+## License
+
+[MIT](LICENSE)

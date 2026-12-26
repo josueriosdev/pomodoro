@@ -77,9 +77,8 @@ test("sleep catch-up with auto-start chains phases from end times") {
     expect(logs(ev).count == 2 && logs(ev).allSatisfy { $0.completed }, "two focus sessions logged")
     expect(e.phase == .shortBreak && e.remaining(at: wake) == 500, "500s left in break: \(e.remaining(at: wake))")
     // Sleeping through a deadline must not move the entry to the wake date.
-    if case let .focusEnded(_, end, _, _) = ev.first {
-        expect(end == t0.addingTimeInterval(3000), "end stamped at real end")
-    }
+    guard case let .focusEnded(_, end, _, _) = ev.first else { return expect(false, "first event is the focus log") }
+    expect(end == t0.addingTimeInterval(3000), "end stamped at real end")
 }
 
 test("sleep catch-up without auto-start stops at next phase") {
@@ -125,6 +124,9 @@ test("streak counts consecutive goal days, today pending allowed") {
     expect(s.streak(asOf: day(0), goal: 30) == 4, "today counts when hit")
     expect(s.streak(asOf: day(2), goal: 100) == 0, "broken by gap")
     expect(Stats(sessions: [], calendar: cal).streak(asOf: day(0), goal: 100) == 0, "empty")
+    // 1.2 + 7.1 + 1.7 adds up to 9.999... in floating point but must still meet a 10-minute goal.
+    let tenths = Stats(sessions: [session(day(0, 9), 1.2), session(day(0, 10), 7.1), session(day(0, 11), 1.7)], calendar: cal)
+    expect(tenths.streak(asOf: day(0), goal: 10) == 1, "rounding does not break the streak")
 }
 
 test("csv export escapes fields") {

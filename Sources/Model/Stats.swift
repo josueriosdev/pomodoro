@@ -9,18 +9,18 @@ struct DayTotal: Identifiable {
 struct Stats {
     let sessions: [Session]
     private let calendar: Calendar
-    private let totals: [Date: Double]
+    private let tenths: [Date: Int]
 
     init(sessions: [Session], calendar: Calendar = .current) {
         self.sessions = sessions
         self.calendar = calendar
-        totals = sessions.reduce(into: [:]) { totals, session in
-            totals[calendar.startOfDay(for: session.start), default: 0] += session.minutes
+        tenths = sessions.reduce(into: [:]) { totals, session in
+            totals[calendar.startOfDay(for: session.start), default: 0] += Int((session.minutes * 10).rounded())
         }
     }
 
     func minutes(on day: Date) -> Double {
-        totals[calendar.startOfDay(for: day), default: 0]
+        Double(tenths[calendar.startOfDay(for: day), default: 0]) / 10
     }
 
     func week(containing day: Date) -> [DayTotal] {
@@ -74,7 +74,7 @@ struct Stats {
     }
 
     func allLabels() -> [String] {
-        Array(Set(sessions.map { $0.label.trimmingCharacters(in: .whitespaces) }).subtracting([""])).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        recentLabels(limit: .max).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 }
 

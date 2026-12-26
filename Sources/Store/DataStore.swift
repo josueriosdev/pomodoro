@@ -65,11 +65,25 @@ final class DataStore {
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) {
+        do { try writeOrThrow(value, to: url) }
+        catch { onError?("Cannot save \(url.lastPathComponent). \(error.localizedDescription)") }
+    }
+
+    private func writeOrThrow<T: Encodable>(_ value: T, to url: URL) throws {
+        guard !protectedFiles.contains(url) else { throw CocoaError(.fileWriteNoPermission) }
+        try Self.encoder().encode(value).write(to: url, options: .atomic)
+    }
+
+    func replaceAll(with bundle: ExportBundle, previous: ExportBundle) throws {
         do {
-            guard !protectedFiles.contains(url) else { throw CocoaError(.fileWriteNoPermission) }
-            try Self.encoder().encode(value).write(to: url, options: .atomic)
+            try writeOrThrow(bundle.templates, to: templatesURL)
+            try writeOrThrow(bundle.settings, to: settingsURL)
+            try writeOrThrow(bundle.history, to: historyURL)
         } catch {
-            onError?("Cannot save \(url.lastPathComponent). \(error.localizedDescription)")
+            try? writeOrThrow(previous.templates, to: templatesURL)
+            try? writeOrThrow(previous.settings, to: settingsURL)
+            try? writeOrThrow(previous.history, to: historyURL)
+            throw error
         }
     }
 
