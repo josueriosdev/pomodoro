@@ -7,19 +7,43 @@ enum Tab: String, CaseIterable, Identifiable {
 }
 
 @MainActor
+final class TimerClock: ObservableObject {
+    @Published var now = Date()
+}
+
+@MainActor
+final class MenuBarTitle: ObservableObject {
+    @Published var text = ""
+}
+
+@MainActor
 final class AppState: ObservableObject {
     let store: DataStore
+    let clock = TimerClock()
+    let menuBar = MenuBarTitle()
     private let hotKey = HotKey()
     private var ticker: AnyCancellable?
     private var wakeObserver: AnyCancellable?
     private var rightClickMonitor: Any?
+    private(set) var lastTick = Date()
+    private var isPanelVisible = false
 
-    @Published var tab: Tab = .timer
-    @Published var now = Date()
+    @Published var tab: Tab = .timer {
+        didSet {
+            if tab == .timer { clock.now = lastTick }
+        }
+    }
+    @Published private(set) var today = Calendar.current.startOfDay(for: Date())
     @Published private(set) var engine: TimerEngine
+    @Published private(set) var stats: Stats
     @Published var library: TemplateLibrary { didSet { store.save(library) } }
     @Published var settings: Settings { didSet { settingsChanged(from: oldValue) } }
-    @Published var history: History { didSet { store.save(history) } }
+    @Published var history: History {
+        didSet {
+            stats = Stats(sessions: history.sessions)
+            store.save(history)
+        }
+    }
     @Published var pendingTemplate: Template?
     @Published var message: String?
     @Published var shortcutOK = true
@@ -32,8 +56,11 @@ final class AppState: ObservableObject {
         var settings = store.loadSettings()
         settings.launchAtLogin = LoginItem.isEnabled
         self.settings = settings
-        self.history = store.loadHistory()
+        let history = store.loadHistory()
+        self.history = history
+        self.stats = Stats(sessions: history.sessions)
         self.engine = TimerEngine(template: library.defaultTemplate)
+        self.menuBar.text = menuTitle(at: lastTick)
         store.onError = { [weak self] in self?.message = $0 }
         if !store.warnings.isEmpty { message = store.warnings.joined(separator: "\n") }
         if !FileManager.default.fileExists(atPath: store.templatesURL.path) { store.save(library) }
@@ -45,7 +72,7 @@ final class AppState: ObservableObject {
         ticker = Timer.publish(every: 0.5, tolerance: 0.1, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] date in
-                guard let self, engine.isRunning || !Calendar.current.isDate(date, inSameDayAs: now) else { return }
+                guard let self, engine.isRunning || !Calendar.current.isDate(date, inSameDayAs: today) else { return }
                 tick(date)
             }
         rightClickMonitor = StatusItemMenu.install()
@@ -55,10 +82,9 @@ final class AppState: ObservableObject {
     }
 
     private var auto: AutoStart { AutoStart(breaks: settings.autoStartBreaks, focus: settings.autoStartFocus) }
-    var stats: Stats { Stats(sessions: history.sessions) }
     var currentTemplate: Template { engine.template }
 
-    var timeText: String { Self.format(engine.remaining(at: now)) }
+    func timeText(at date: Date) -> String { Self.format(engine.remaining(at: date)) }
 
     private static func format(_ seconds: TimeInterval) -> String {
         let total = Int(seconds.rounded(.up))
@@ -66,39 +92,67 @@ final class AppState: ObservableObject {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
 
-    var menuTitle: String {
+    func menuTitle(at date: Date) -> String {
         let icon = engine.phase.isBreak ? settings.breakIcon : settings.focusIcon
+        let time = timeText(at: date)
         switch settings.menuBarStyle {
-        case .iconAndTime: return "\(icon) \(timeText)"
-        case .timeOnly: return timeText
-        case .iconOnly: return icon.isEmpty ? timeText : icon
+        case .iconAndTime: return "\(icon) \(time)"
+        case .timeOnly: return time
+        case .iconOnly: return icon.isEmpty ? time : icon
+        }
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        isPanelVisible = visible
+        if visible && tab == .timer {
+            let now = Date()
+            lastTick = now
+            clock.now = now
+        }
+    }
+
+    private func syncDisplay(at date: Date, forceClock: Bool = false) {
+        let title = menuTitle(at: date)
+        if menuBar.text != title { menuBar.text = title }
+        if forceClock || (isPanelVisible && tab == .timer) {
+            clock.now = date
         }
     }
 
     @discardableResult
     private func tick(_ date: Date) -> Bool {
-        now = date
-        guard engine.isRunning else { return false }
-        let events = engine.tick(at: date, auto: auto)
-        guard !events.isEmpty else { return false }
-        handle(events)
-        return true
+        lastTick = date
+        let day = Calendar.current.startOfDay(for: date)
+        if day != today { today = day }
+        var phaseAdvanced = false
+        if engine.needsTick(at: date) {
+            let events = engine.tick(at: date, auto: auto)
+            if !events.isEmpty {
+                handle(events)
+                phaseAdvanced = true
+            }
+        }
+        syncDisplay(at: date)
+        return phaseAdvanced
     }
 
     // If a phase expired since the last screen update, the click only catches up the timer.
     func toggle() {
         guard !tick(Date()) else { return }
-        engine.toggle(at: now)
+        engine.toggle(at: lastTick)
+        syncDisplay(at: lastTick, forceClock: true)
     }
 
     func skip() {
         guard !tick(Date()) else { return }
-        handle(engine.skip(at: now, auto: auto))
+        handle(engine.skip(at: lastTick, auto: auto))
+        syncDisplay(at: lastTick, forceClock: true)
     }
 
     func reset() {
         tick(Date())
-        handle(engine.reset(at: now))
+        handle(engine.reset(at: lastTick))
+        syncDisplay(at: lastTick, forceClock: true)
     }
 
     private func handle(_ events: [TimerEvent]) {
@@ -139,13 +193,17 @@ final class AppState: ObservableObject {
         reset()
         engine.setTemplate(template)
         pendingTemplate = nil
+        syncDisplay(at: lastTick, forceClock: true)
     }
 
     func updateTemplate(_ template: Template) {
         guard let i = library.templates.firstIndex(where: { $0.id == template.id }) else { return }
         if pendingTemplate?.id == template.id { pendingTemplate = template }
         library.templates[i] = template.sanitized
-        if template.id == engine.template.id { engine.setTemplate(template) }
+        if template.id == engine.template.id {
+            engine.setTemplate(template)
+            syncDisplay(at: lastTick, forceClock: true)
+        }
     }
 
     func addTemplate() -> Template {
@@ -197,6 +255,7 @@ final class AppState: ObservableObject {
         }
         if settings.notifications && !old.notifications { Notifier.shared.requestPermission() }
         if settings.sound != old.sound { Sounds.play(settings.sound, volume: settings.volume) }
+        syncDisplay(at: lastTick)
     }
 
     private func applyShortcut() {
@@ -249,6 +308,7 @@ final class AppState: ObservableObject {
                 library = bundle.templates
                 settings = bundle.settings
                 history = bundle.history
+                syncDisplay(at: lastTick, forceClock: true)
             } catch { message = "Import failed. \(error.localizedDescription)" }
         }
     }

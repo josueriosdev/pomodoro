@@ -101,6 +101,14 @@ test("editing a paused focus keeps its duration") {
     expect(e.remaining(at: t0) == 300, "new break duration")
 }
 
+test("needsTick only triggers at or after phase end") {
+    var e = TimerEngine(template: deep)
+    expect(!e.needsTick(at: t0), "paused engine does not need tick")
+    e.start(at: t0)
+    expect(!e.needsTick(at: t0.addingTimeInterval(2999)), "before phase end")
+    expect(e.needsTick(at: t0.addingTimeInterval(3000)), "at phase end")
+}
+
 var cal = Calendar(identifier: .gregorian)
 cal.timeZone = .gmt
 cal.firstWeekday = 2
