@@ -43,6 +43,11 @@ struct TimerEngine {
 
     var isRunning: Bool { endDate != nil }
 
+    func needsTick(at now: Date) -> Bool {
+        guard let endDate else { return false }
+        return now >= endDate
+    }
+
     private func duration(of phase: Phase) -> TimeInterval {
         switch phase {
         case .focus: return TimeInterval(template.focusMinutes * 60)

@@ -14,7 +14,7 @@ struct HistoryView: View {
         let stats = filter.isEmpty ? all : Stats(sessions: filtered)
         let labels = all.allLabels()
         let goal = state.settings.dailyGoalMinutes
-        let today = stats.minutes(on: state.now)
+        let today = stats.minutes(on: state.today)
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading) {
@@ -24,12 +24,12 @@ struct HistoryView: View {
                 Spacer()
                 VStack(alignment: .leading) {
                     Text("This week").font(.caption).foregroundStyle(.secondary)
-                    Text(Self.hours(stats.weekTotal(containing: state.now))).font(.title3.bold())
+                    Text(Self.hours(stats.weekTotal(containing: state.today))).font(.title3.bold())
                 }
                 Spacer()
                 VStack(alignment: .leading) {
                     Text("Streak").font(.caption).foregroundStyle(.secondary)
-                    Text("\(all.streak(asOf: state.now, goal: goal)) 🔥").font(.title3.bold())
+                    Text("\(all.streak(asOf: state.today, goal: goal)) 🔥").font(.title3.bold())
                 }
             }
             if goal > 0 {
@@ -38,7 +38,7 @@ struct HistoryView: View {
                 }
             }
             Chart {
-                ForEach(stats.week(containing: state.now)) { d in
+                ForEach(stats.week(containing: state.today)) { d in
                     BarMark(x: .value("Day", d.day, unit: .day), y: .value("Minutes", d.minutes))
                         .foregroundStyle(Calendar.current.isDateInToday(d.day) ? Color.red : Color.red.opacity(0.45))
                 }

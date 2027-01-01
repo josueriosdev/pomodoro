@@ -25,20 +25,7 @@ struct TimerView: View {
                 .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
             }
 
-            ZStack {
-                Circle().stroke(Color.secondary.opacity(0.18), lineWidth: 10)
-                Circle()
-                    .trim(from: 0, to: state.engine.progress(at: state.now))
-                    .stroke(ringColor, style: StrokeStyle(lineWidth: 10, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 0.5), value: state.now)
-                VStack(spacing: 4) {
-                    Text(state.engine.phase.title).font(.headline).foregroundStyle(ringColor)
-                    Text(state.timeText).font(.system(size: 44, weight: .medium, design: .rounded)).monospacedDigit()
-                    Text(state.engine.roundText).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 200, height: 200)
+            TimerDial(state: state, clock: state.clock)
 
             HStack(spacing: 10) {
                 Button { state.reset() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
@@ -55,13 +42,36 @@ struct TimerView: View {
             LabelField()
             Spacer(minLength: 0)
             HStack {
-                Text("Today \(Int(state.stats.minutes(on: state.now))) / \(state.settings.dailyGoalMinutes) min")
+                Text("Today \(Int(state.stats.minutes(on: state.today))) / \(state.settings.dailyGoalMinutes) min")
                 Spacer()
                 if state.settings.shortcutEnabled { Text(state.settings.shortcut.display) }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct TimerDial: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var clock: TimerClock
+
+    var body: some View {
+        let now = state.engine.isRunning ? clock.now : state.lastTick
+        ZStack {
+            Circle().stroke(Color.secondary.opacity(0.18), lineWidth: 10)
+            Circle()
+                .trim(from: 0, to: state.engine.progress(at: now))
+                .stroke(ringColor, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(state.engine.isRunning ? .linear(duration: 0.5) : nil, value: now)
+            VStack(spacing: 4) {
+                Text(state.engine.phase.title).font(.headline).foregroundStyle(ringColor)
+                Text(state.timeText(at: now)).font(.system(size: 44, weight: .medium, design: .rounded)).monospacedDigit()
+                Text(state.engine.roundText).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 200, height: 200)
     }
 
     var ringColor: Color { state.engine.phase.isBreak ? .green : .red }

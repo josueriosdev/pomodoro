@@ -36,5 +36,35 @@ struct PanelView: View {
         }
         .padding(12)
         .frame(width: 340, height: 500)
+        .background(PanelVisibilityObserver { state.setPanelVisible($0) })
+    }
+}
+
+private struct PanelVisibilityObserver: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        nsView.onChange = onChange
+    }
+
+    final class ObserverView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observation: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observation = window?.observe(\.isVisible, options: [.initial, .new]) { [weak self] window, _ in
+                Task { @MainActor [weak self] in
+                    self?.onChange?(window.isVisible)
+                }
+            }
+            if window == nil { onChange?(false) }
+        }
     }
 }
